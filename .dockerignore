@@ -1,0 +1,13 @@
+**
+!package.json
+!package-lock.json
+!demo/
+!demo/estoque.mjs
+!demo/remanejamento.mjs
+!demo/transporte.mjs
+!demo/servidor.mjs
+!demo/painel.html
+!demo/painel.css
+!demo/painel.js
+!assets/
+!assets/logo_previa.png

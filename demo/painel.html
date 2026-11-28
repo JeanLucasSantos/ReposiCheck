@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ReposiCheck · Operação local</title><link rel="stylesheet" href="/painel.css">
+<header><strong>ReposiCheck</strong><span>Ambiente de demonstração</span></header>
+<main><section id="acesso"><img class="marca" src="/marca.png" alt="ReposiCheck. Inteligência em cada reposição."><h1>Acesse sua conta</h1><form id="login">
+<label>E-mail<input name="email" type="email" required></label><label>Senha<input name="senha" type="password" required></label>
+<button>Entrar</button></form></section>
+<section id="operacao" hidden><aside><h2>Gestão da loja</h2><nav aria-label="Painel gerencial"><button data-pagina="visao">Visão geral</button><button data-pagina="movimento">Movimentações</button><button data-pagina="relatorio">Relatórios</button><button data-pagina="central">Ocorrências</button><button data-pagina="pessoas">Funcionários</button><button data-pagina="cadastros">Cadastros</button></nav><button id="sair">Sair da conta</button></aside>
+<div class="conteudo"><div id="visao" class="pagina"><h1>Exposições da loja</h1>
+<div id="resumo"></div><p id="indicadores"></p><label>Pesquisar por nome ou código<input id="busca" type="search"></label>
+<div id="produtos"></div></div><div id="movimento" class="pagina" hidden><h1>Movimentações</h1><form id="evento">
+<label>Produto<select name="codigo"></select></label><label>Operação<select name="tipo"></select></label>
+<label id="origemVenda">Retirada física simulada<select name="origemFisica"><option value="exposicao">Exposição</option><option value="deposito">Depósito</option></select></label>
+<label>Quantidade<input name="quantidade" type="number" min="0" step="1" required></label>
+<label id="minimoConfig" hidden>Mínimo da exposição<input name="minimo" type="number" min="0"></label>
+<label id="substituicao" hidden>Substituto compatível · confira a etiqueta<select name="substituto"></select><span id="sugestaoSubstituto"></span></label>
+<label>Motivo<input name="motivo" maxlength="240"></label><button>Confirmar operação</button></form>
+</div><div id="relatorio" class="pagina" hidden><h1>Histórico e produtividade</h1><div id="metricasRelatorio"></div><div class="filtros">
+<label>De<input id="inicio" type="date"></label><label>Até<input id="fim" type="date"></label>
+<label>Setor<input id="filtroSetor"></label><label>UID do responsável<input id="autor"></label></div>
+<button id="csv">Exportar CSV</button> <button id="imprimir">Imprimir relatório</button><ul id="historico"></ul>
+</div><div id="central" class="pagina" hidden><h1>Central de ocorrências</h1><div class="filtros"><label>Situação<select id="situacaoOc"><option value="aberta">Em aberto</option><option value="resolvida">Resolvidas</option></select></label><label>Tipo<input id="tipoOc" type="search"></label><label>Setor<input id="setorOc"></label><label>Desde<input id="desdeOc" type="date"></label></div><ul id="ocorrencias"></ul></div>
+<div id="pessoas" class="pagina" hidden><h1>Funcionários</h1><form id="equipe"><label>Funcionário<select name="uid"></select></label>
+<label>Cargo<select name="cargo"><option value="repositor">Repositor</option><option value="gerente">Gerente</option></select></label>
+<label>Situação<select name="status"><option value="ativo">Ativo</option><option value="desativado">Desativado</option></select></label>
+<label>Setores<select multiple name="setor"></select></label><label><input type="checkbox" name="geral">Cobertura de toda a loja</label><button>Salvar atribuição</button></form>
+</div><div id="cadastros" class="pagina" hidden><h1>Cadastros</h1>
+<form id="setor"><h2>Novo setor</h2><label>Identificador<input name="id" required pattern="[a-z0-9-]+"></label><label>Nome<input name="nome" required></label><button>Salvar setor</button></form>
+<form id="produto"><h2>Produto e exposição original</h2>
+<label>Produto importado para revisão<select id="lote"><option value="">Cadastro manual</option></select></label>
+<label>Código de barras<input name="codigo" required pattern="[0-9]+"></label><label>Descrição<input name="nome" required></label>
+<label>Setor<select name="setor"></select></label><label>Localização<input name="localizacao" required></label>
+<label>Categoria opcional<input name="categoria"></label><label>Subcategoria opcional<input name="subcategoria"></label>
+<label><input type="checkbox" name="restrito">Espaço com restrição comercial de remanejamento</label>
+<label>Total da loja<input name="total" type="number" min="0" required></label>
+<label>Quantidade física inicial<input name="quantidade" type="number" min="0" required></label>
+<label>Capacidade<input name="capacidade" type="number" min="1" required></label><label>Mínimo<input name="minimo" type="number" min="0" required></label>
+<button>Cadastrar exposição</button></form></div></div>
+</section><p id="mensagem" role="status"></p></main>
+<script type="module" src="/painel.js"></script></html>

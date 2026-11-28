@@ -1,0 +1,8 @@
+{
+  "name": "reposicheck-servico",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node demo/servidor.mjs" },
+  "dependencies": { "google-auth-library": "^10.6.2" },
+  "engines": { "node": ">=22" }
+}

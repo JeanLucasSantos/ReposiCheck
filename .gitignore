@@ -13,3 +13,36 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Diagnósticos, dados privados e exportações (inclusive do Emulator Suite).
+*.hprof
+*.dmp
+*.heapdump
+*-export.json
+*-export.json.gz
+firebase-export-*/
+*-emulator-export*/
+firebase-export-metadata.json
+auth_export/
+database_export/
+exports/
+backups/
+dados-privados/
+.firebase/
+.tools/
+node_modules/
+*-debug.log*
+
+# Configuração privada e credenciais administrativas ou de assinatura.
+.env
+.env.*
+!.env.example
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+application_default_credentials.json
+*.pem
+*.p12
+*.jks
+*.keystore
+keystore.properties

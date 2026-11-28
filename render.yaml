@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: reposicheck-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: REPOSICHECK_AMBIENTE
+        value: remoto
+      - key: REPOSICHECK_RTDB_URL
+        value: https://reposimais-default-rtdb.firebaseio.com
+      - key: REPOSICHECK_WEB_API_KEY
+        sync: false
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        value: /etc/secrets/firebase-service-account.json

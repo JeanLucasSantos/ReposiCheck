@@ -1,0 +1,182 @@
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { aplicarEvento, atualizarExposicoes } from './estoque.mjs';
+import { movimentarEspaco, sugerirSubstitutos } from './remanejamento.mjs';
+import { banco, conta, hostValido, origemPermitida, remoto, tokenDoProjeto } from './transporte.mjs';
+async function json(resposta) {
+    if (!resposta.ok) throw new Error('Serviço local recusou a solicitação.');
+    return resposta.json();
+}
+async function corpo(req) {
+    let texto = '';
+    for await (const parte of req) {
+        texto += parte;
+        if (texto.length > 16384) throw new Error('Solicitação muito extensa.');
+    }
+    return JSON.parse(texto);
+}
+const servidor = http.createServer(async (req, res) => {
+    const responder = (status, valor) => {
+        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(valor));
+    };
+    try {
+        if (req.method === 'GET' && req.url === '/health' && !req.headers.origin)
+            return responder(200, { pronto: true });
+        if (!hostValido(req.headers.host))
+            return responder(403, { erro: 'Destino inválido.' });
+        const origem = req.headers.origin;
+        if (origemPermitida(origem)) {
+            res.setHeader('Access-Control-Allow-Origin', origem);
+            res.setHeader('Vary', 'Origin');
+            res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+            res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+            if (req.method === 'OPTIONS') {
+                res.writeHead(204);
+                return res.end();
+            }
+        } else if (origem && (req.method === 'OPTIONS' || new URL(origem).host !== req.headers.host)) {
+            return responder(403, { erro: 'Origem não autorizada.' });
+        }
+        if (req.method === 'GET' && req.url === '/health')
+            return responder(200, { pronto: true });
+        if (req.method === 'GET' && req.url === '/ambiente.json')
+            return responder(200, { api: '' });
+        if (req.method === 'GET' && ['/', '/painel.js','/painel.css'].includes(req.url)) {
+            const arquivo = req.url === '/' ? 'painel.html' : req.url.slice(1);
+            res.setHeader('Content-Type', ({'/':'text/html','/painel.js':'text/javascript','/painel.css':'text/css'})[req.url] + '; charset=utf-8');
+            res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'");
+            return res.end(await readFile(new URL(arquivo, import.meta.url)));
+        }
+        if (req.method === 'GET' && req.url === '/marca.png') {
+            res.setHeader('Content-Type','image/png');
+            return res.end(await readFile(new URL('../assets/logo_previa.png',import.meta.url)));
+        }
+        if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json')
+            return responder(405, { erro: 'Solicitação inválida.' });
+        const dados = await corpo(req);
+        if (req.url === '/login') {
+            const login = await conta('signInWithPassword', {email:dados.email,password:dados.senha,returnSecureToken:true});
+            if (!login.ok) return responder(401, { erro:'Confira o e-mail e a senha.' });
+            const sessao = await login.json();
+            if (!tokenDoProjeto(sessao.idToken)) return responder(401,{erro:'Sessão de outro projeto.'});
+            return responder(200, { token:sessao.idToken });
+        }
+        const token = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
+        if (!tokenDoProjeto(token)) return responder(401,{erro:'Sessão inválida. Entre novamente.'});
+        const verificacao = await conta('lookup', { idToken: token });
+        if(!verificacao.ok) return responder(401,{erro:'Sessão inválida. Entre novamente.'});
+        const identidade=await verificacao.json();
+        const contaAtiva = identidade.users?.[0];
+        if (!contaAtiva?.localId || contaAtiva.disabled)
+            return responder(401,{erro:'Sessão inválida. Entre novamente.'});
+        const uid = contaAtiva.localId;
+        // Perfis e saldos participam da mesma transação. Uma revogação concorrente invalida o ETag.
+        for (let tentativa = 0; tentativa < 6; tentativa++) {
+            const leitura = await banco('', { headers: { 'X-Firebase-ETag': 'true' } });
+            const loja = await json(leitura);
+            const perfil = loja?.usuarios?.[uid];
+            if (perfil?.status !== 'ativo' || !['gerente','repositor'].includes(perfil.cargo))
+                return responder(403, { erro: 'Perfil sem liberação.' });
+            const gerente = perfil.cargo === 'gerente';
+            if (req.url === '/importacoes') {
+                if (!gerente) return responder(403,{erro:'Acesso exclusivo da gerência.'});
+                return responder(200,loja.catalogo_importado ?? {});
+            }
+            if (req.url === '/setores') {
+                if (!gerente) return responder(403,{erro:'Somente o gerente administra setores.'});
+                return responder(200,loja.setores ?? {});
+            }
+            if (req.url === '/setor' || req.url === '/produto') {
+                if (!gerente) return responder(403,{erro:'Somente o gerente administra o catálogo.'});
+                const nome = String(dados.nome ?? '').trim();
+                if (!nome || nome.length > 120) throw new Error('Informe um nome de até 120 caracteres.');
+                if (req.url === '/setor') {
+                    if (!/^[a-z0-9-]{1,50}$/.test(dados.id) || ['constructor','prototype'].includes(dados.id))
+                        throw new Error('Identificador de setor inválido.');
+                    loja.setores ??= {}; loja.setores[dados.id] = { nome };
+                } else {
+                    const {codigo,total,quantidade,capacidade,minimo,setor} = dados;
+                    if (!/^\d{1,40}$/.test(codigo) || loja.operacao?.[codigo] || !Object.hasOwn(loja.setores ?? {},setor)
+                        || ![total,quantidade,capacidade,minimo].every(n=>Number.isSafeInteger(n)&&n>=0)
+                        || capacidade===0 || quantidade>total || quantidade>capacidade || minimo>capacidade)
+                        throw new Error('Revise código, setor, saldo e limites da exposição.');
+                    loja.operacao ??= {};
+                    loja.operacao[codigo] = {nome,setor,estoqueTotal:total,categoria:String(dados.categoria ?? ''),subcategoria:String(dados.subcategoria ?? ''),exposicoes:{original:{
+                        original:true,capacidade,minimo,quantidade,localizacao:String(dados.localizacao ?? ''),
+                        bloqueioComercial:dados.bloqueioComercial===true,
+                        sugestao:quantidade<=minimo ? Math.min(total-quantidade,capacidade-quantidade) : 0
+                    }}};
+                    const importado=loja.catalogo_importado?.[codigo];
+                    if(importado) for(const campo of ['marca','preco','categoria','subcategoria']) {
+                        if(!loja.operacao[codigo][campo] && importado[campo]!=null) loja.operacao[codigo][campo]=importado[campo];
+                    }
+                    atualizarExposicoes(loja.operacao[codigo],Date.now(),uid);
+                    if (loja.catalogo_importado) delete loja.catalogo_importado[codigo];
+                }
+                const escrita = await banco('',{method:'PUT',headers:{'if-match':leitura.headers.get('etag')},body:JSON.stringify(loja)});
+                if (escrita.status===412) continue;
+                await json(escrita); return responder(200,{confirmado:true});
+            }
+            if (req.url === '/funcionarios') {
+                if (!gerente) return responder(403, { erro:'Acesso exclusivo da gerência.' });
+                return responder(200, Object.entries(loja.usuarios).map(([id,p]) => ({id,nome:p.nome,status:p.status,cargo:p.cargo})));
+            }
+            const autorizado = p => gerente || perfil.acessoGeral === true || perfil.setores?.[p.setor] === true;
+            if (req.url === '/consulta') {
+                const produtos = Object.entries(loja.operacao ?? {}).filter(([,p]) => autorizado(p))
+                    .map(([codigo,p]) => ({ ...p, codigo, historico: Object.fromEntries(
+                        Object.entries(p.historico ?? {}).filter(([,h]) => gerente || h.autorUid === uid)) }));
+                for (const produto of produtos) produto.sugestoesSubstitutos=sugerirSubstitutos(produto.codigo,produtos);
+                return responder(200, { nome: perfil.nome, cargo: perfil.cargo, produtos,
+                    simulador: gerente && (!remoto || loja.configuracoes?.modoDemonstracao === true) });
+            }
+            if (req.url === '/designar') {
+                if (!gerente || dados.uid === uid) return responder(403,{erro:'Alteração não permitida.'});
+                if (!Object.hasOwn(loja.usuarios,dados.uid) || !['gerente','repositor'].includes(dados.cargo)
+                    || !['ativo','desativado'].includes(dados.status) || !Array.isArray(dados.setores)
+                    || !dados.setores.every(s=>Object.hasOwn(loja.setores ?? {},s))
+                    || (!dados.setores.length && !dados.acessoGeral))
+                    return responder(400,{erro:'Funcionário, setor ou função inválidos.'});
+                const pessoa = loja.usuarios[dados.uid];
+                loja.auditoriaAdministrativa ??= {};
+                loja.auditoriaAdministrativa[randomUUID()]={tipo:'atribuicao',autorUid:uid,funcionarioUid:dados.uid,horario:Date.now(),
+                    antes:{cargo:pessoa.cargo??null,status:pessoa.status??null,setores:pessoa.setores??null},
+                    depois:{cargo:dados.cargo,status:dados.status,setores:dados.setores}};
+                Object.assign(pessoa,{cargo:dados.cargo,status:dados.status,setores:Object.fromEntries(dados.setores.map(s=>[s,true])),acessoGeral:dados.acessoGeral===true});
+                const escrita = await banco('',{method:'PUT',headers:{'if-match':leitura.headers.get('etag')},body:JSON.stringify(loja)});
+                if (escrita.status === 412) continue;
+                await json(escrita);
+                return responder(200,{confirmado:true});
+            }
+            if (req.url !== '/evento') return responder(404, { erro: 'Rota desconhecida.' });
+            const { codigo, evento } = dados;
+            if (remoto && ['venda','entrada'].includes(evento?.tipo) && loja.configuracoes?.modoDemonstracao !== true)
+                return responder(403, { erro:'Simulador indisponível nesta base.' });
+            const produto = loja.operacao?.[codigo];
+            if (!/^\d{1,40}$/.test(codigo) || !produto || !autorizado(produto) ||
+                (!gerente && !['reposicao','conferencia','assumir','liberar','divergencia','configurar','remanejar','restaurar'].includes(evento.tipo)))
+                return responder(403, { erro: 'Operação sem permissão.' });
+            if (['remanejar','restaurar'].includes(evento.tipo)) {
+                movimentarEspaco(loja,codigo,evento,uid,Date.now(),autorizado);
+            } else {
+                if (produto.exposicoes.original.substituto && ['reposicao','conferencia','configurar'].includes(evento.tipo))
+                    throw new Error('Restaure o espaço antes de alterar sua ocupação original.');
+                loja.operacao[codigo] = aplicarEvento(produto, evento, uid, Date.now());
+            }
+            const escrita = await banco('', { method:'PUT', headers:{'if-match': leitura.headers.get('etag')}, body:JSON.stringify(loja) });
+            if (escrita.status === 412) continue;
+            await json(escrita);
+            return responder(200, { confirmado: true });
+        }
+        responder(409, { erro: 'Houve alterações simultâneas. Repita a solicitação.' });
+    } catch (erro) {
+        responder(400, { erro: erro.message });
+    }
+});
+const porta = remoto ? Number(process.env.PORT ?? 8080) : 4173;
+const interfaceRede = remoto ? process.env.REPOSICHECK_BIND ?? '0.0.0.0' : '127.0.0.1';
+servidor.listen(porta, interfaceRede, () => {
+    console.log(remoto ? 'Serviço remoto iniciado.' : 'ReposiCheck local em http://127.0.0.1:4173');
+});

@@ -1,0 +1,20 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "usuarios": {
+      ".read": "auth != null && data.child(auth.uid).child('cargo').val() === 'gerente' && data.child(auth.uid).child('status').val() === 'ativo'",
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && newData.exists() && (!data.exists() && auth.uid === $uid && newData.child('status').val() === 'pendente' && !newData.child('cargo').exists() && !newData.child('setores').exists() && !newData.child('acessoGeral').exists())",
+        ".validate": "newData.hasChildren(['nome','status']) && (newData.child('status').val() !== 'ativo' || newData.child('cargo').exists())",
+        "nome": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120" },
+        "status": { ".validate": "newData.val() === 'pendente' || newData.val() === 'ativo' || newData.val() === 'desativado'" },
+        "cargo": { ".validate": "newData.val() === 'repositor' || newData.val() === 'gerente'" },
+        "setores": { "$setor": { ".validate": "newData.val() === true" } },
+        "acessoGeral": { ".validate": "newData.isBoolean()" },
+        "$outro": { ".validate": false }
+      }
+    }
+  }
+}
