@@ -7,6 +7,16 @@ import { banco, conta, enviarAviso, hostValido, origemPermitida, remoto, tokenDo
 import { registrarDispositivo, tarefaParaAviso, planejarAvisos, enviarLoteDeAvisos } from './avisos.mjs';
 const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true, edicaoNome:true, avisosTarefas:true,
     avisosVisiveis:true, credencialAvisos:remoto?'verificando':'local' };
+let consultaCredencial;
+let ultimaConsultaCredencial = 0;
+function atualizarSaudeDosAvisos() {
+    const agora=Date.now();
+    const intervalo=saude.credencialAvisos==='aceita'?60*60*1000:20000;
+    if (!remoto || consultaCredencial || agora-ultimaConsultaCredencial<intervalo) return;
+    ultimaConsultaCredencial=agora;
+    consultaCredencial=validarCredencialDeAvisos().then(estado=>{saude.credencialAvisos=estado;})
+        .finally(()=>{consultaCredencial=null;});
+}
 function notificar(avisos) {
     if (!remoto || !avisos.length) return;
     void enviarLoteDeAvisos(avisos,enviarAviso).then(falhas=>{
@@ -30,9 +40,13 @@ const servidor = http.createServer(async (req, res) => {
         res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify(valor));
     };
+    const responderSaude = () => {
+        atualizarSaudeDosAvisos();
+        return responder(200,saude);
+    };
     try {
         if (req.method === 'GET' && req.url === '/health' && !req.headers.origin)
-            return responder(200, saude);
+            return responderSaude();
         if (!hostValido(req.headers.host))
             return responder(403, { erro: 'Destino inválido.' });
         const origem = req.headers.origin;
@@ -49,7 +63,7 @@ const servidor = http.createServer(async (req, res) => {
             return responder(403, { erro: 'Origem não autorizada.' });
         }
         if (req.method === 'GET' && req.url === '/health')
-            return responder(200, saude);
+            return responderSaude();
         if (req.method === 'GET' && req.url === '/ambiente.json')
             return responder(200, { api: '' });
         if (req.method === 'GET' && ['/', '/painel.js','/painel.css'].includes(req.url)) {
@@ -288,5 +302,5 @@ const porta = remoto ? Number(process.env.PORT ?? 8080) : 4173;
 const interfaceRede = remoto ? process.env.REPOSICHECK_BIND ?? '0.0.0.0' : '127.0.0.1';
 servidor.listen(porta, interfaceRede, () => {
     console.log(remoto ? 'Serviço remoto iniciado.' : 'ReposiCheck local em http://127.0.0.1:4173');
-    if (remoto) void validarCredencialDeAvisos().then(estado=>{saude.credencialAvisos=estado;});
+    atualizarSaudeDosAvisos();
 });
