@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { aplicarEvento, atualizarExposicoes } from './estoque.mjs';
 import { movimentarEspaco, sugerirSubstitutos } from './remanejamento.mjs';
 import { banco, conta, hostValido, origemPermitida, remoto, tokenDoProjeto } from './transporte.mjs';
-const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true };
+const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true, edicaoNome:true };
 async function json(resposta) {
     if (!resposta.ok) throw new Error('Serviço local recusou a solicitação.');
     return resposta.json();
@@ -79,7 +79,7 @@ const servidor = http.createServer(async (req, res) => {
             if (!login.ok) return responder(401, { erro:'Confira o e-mail e a senha.' });
             const sessao = await login.json();
             if (!tokenDoProjeto(sessao.idToken)) return responder(401,{erro:'Sessão de outro projeto.'});
-            return responder(200, { token:sessao.idToken });
+            return responder(200, { token:sessao.idToken, uid:sessao.localId, email:sessao.email });
         }
         const token = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
         if (!tokenDoProjeto(token)) return responder(401,{erro:'Sessão inválida. Entre novamente.'});
@@ -98,6 +98,31 @@ const servidor = http.createServer(async (req, res) => {
             if (perfil?.status !== 'ativo' || !['gerente','repositor'].includes(perfil.cargo))
                 return responder(403, { erro: 'Perfil sem liberação.' });
             const gerente = perfil.cargo === 'gerente';
+            if (req.url === '/perfil/nome') {
+                if (!gerente) return responder(403,{erro:'Somente o gerente pode editar nomes.'});
+                const {id, funcionarioUid} = dados;
+                const nome = typeof dados.nome === 'string' ? dados.nome.trim() : '';
+                if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) || typeof funcionarioUid !== 'string' ||
+                    !Object.hasOwn(loja.usuarios,funcionarioUid) || !nome || nome.length>120 || /[\p{Cc}]/u.test(nome))
+                    return responder(400,{erro:'Informe um funcionário válido e um nome de até 120 caracteres.'});
+                const pessoa = loja.usuarios[funcionarioUid];
+                loja.auditoriaAdministrativa ??= {};
+                const chave = 'nome-'+id;
+                const anterior = loja.auditoriaAdministrativa[chave];
+                if (anterior) {
+                    const mesmaOperacao = anterior.autorUid===uid && anterior.funcionarioUid===funcionarioUid && anterior.depois?.nome===nome;
+                    return mesmaOperacao ? responder(200,{confirmado:true})
+                        : responder(409,{erro:'Esta solicitação já foi usada com outros dados.'});
+                }
+                if (pessoa.nome===nome) return responder(200,{confirmado:true});
+                loja.auditoriaAdministrativa[chave]={tipo:'edicaoNome',autorUid:uid,funcionarioUid,horario:Date.now(),
+                    antes:{nome:pessoa.nome??null},depois:{nome}};
+                pessoa.nome=nome;
+                const escrita = await banco('',{method:'PUT',headers:{'if-match':leitura.headers.get('etag')},body:JSON.stringify(loja)});
+                if (escrita.status===412) continue;
+                await json(escrita);
+                return responder(200,{confirmado:true});
+            }
             if (req.url === '/importacoes') {
                 if (!gerente) return responder(403,{erro:'Acesso exclusivo da gerência.'});
                 return responder(200,loja.catalogo_importado ?? {});
@@ -174,7 +199,10 @@ const servidor = http.createServer(async (req, res) => {
                     .map(([codigo,p]) => ({ ...p, codigo, historico: Object.fromEntries(
                         Object.entries(p.historico ?? {}).filter(([,h]) => gerente || h.autorUid === uid)) }));
                 for (const produto of produtos) produto.sugestoesSubstitutos=sugerirSubstitutos(produto.codigo,produtos);
-                return responder(200, { nome: perfil.nome, cargo: perfil.cargo, produtos,
+                const setoresAtendidos = Object.entries(loja.setores??{}).filter(([id])=>autorizado({setor:id}))
+                    .map(([id,setor])=>setor.nome || id);
+                return responder(200, { nome: perfil.nome, cargo: perfil.cargo, status:perfil.status,
+                    coberturaGeral:gerente || perfil.acessoGeral===true, setoresAtendidos, produtos,
                     simulador: gerente && (!remoto || loja.configuracoes?.modoDemonstracao === true) });
             }
             if (req.url === '/designar') {
