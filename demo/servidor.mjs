@@ -3,8 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { aplicarEvento, atualizarExposicoes } from './estoque.mjs';
 import { movimentarEspaco, sugerirSubstitutos } from './remanejamento.mjs';
-import { banco, conta, hostValido, origemPermitida, remoto, tokenDoProjeto } from './transporte.mjs';
-const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true, edicaoNome:true };
+import { banco, conta, enviarAviso, hostValido, origemPermitida, remoto, tokenDoProjeto } from './transporte.mjs';
+import { registrarDispositivo, tarefaParaAviso, planejarAvisos, enviarLoteDeAvisos } from './avisos.mjs';
+const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true, edicaoNome:true, avisosTarefas:true };
+function notificar(avisos) {
+    if (!remoto || !avisos.length) return;
+    void enviarLoteDeAvisos(avisos,enviarAviso).then(falhas=>{
+        if (falhas) console.warn('Avisos de tarefas sem confirmação do FCM:',falhas);
+    }).catch(()=>console.warn('Falha ao processar avisos de tarefas.'));
+}
 async function json(resposta) {
     if (!resposta.ok) throw new Error('Serviço local recusou a solicitação.');
     return resposta.json();
@@ -98,6 +105,15 @@ const servidor = http.createServer(async (req, res) => {
             if (perfil?.status !== 'ativo' || !['gerente','repositor'].includes(perfil.cargo))
                 return responder(403, { erro: 'Perfil sem liberação.' });
             const gerente = perfil.cargo === 'gerente';
+            if (req.url === '/avisos/dispositivo') {
+                if (perfil.cargo!=='repositor') return responder(403,{erro:'Avisos operacionais são destinados aos repositores.'});
+                if (!registrarDispositivo(loja,uid,dados.token,Date.now()))
+                    return responder(200,{confirmado:true});
+                const escrita=await banco('',{method:'PUT',headers:{'if-match':leitura.headers.get('etag')},body:JSON.stringify(loja)});
+                if (escrita.status===412) continue;
+                await json(escrita);
+                return responder(200,{confirmado:true});
+            }
             if (req.url === '/perfil/nome') {
                 if (!gerente) return responder(403,{erro:'Somente o gerente pode editar nomes.'});
                 const {id, funcionarioUid} = dados;
@@ -160,6 +176,7 @@ const servidor = http.createServer(async (req, res) => {
             if (req.url === '/setor' || req.url === '/produto') {
                 if (!gerente) return responder(403,{erro:'Somente o gerente administra o catálogo.'});
                 const nome = String(dados.nome ?? '').trim();
+                let avisos=[];
                 if (!nome || nome.length > 120) throw new Error('Informe um nome de até 120 caracteres.');
                 if (req.url === '/setor') {
                     if (!/^[a-z0-9-]{1,50}$/.test(dados.id) || ['constructor','prototype'].includes(dados.id))
@@ -182,11 +199,14 @@ const servidor = http.createServer(async (req, res) => {
                         if(!loja.operacao[codigo][campo] && importado[campo]!=null) loja.operacao[codigo][campo]=importado[campo];
                     }
                     atualizarExposicoes(loja.operacao[codigo],Date.now(),uid);
+                    if (remoto) avisos=planejarAvisos(loja,new Map(),[codigo],{id:'produto-'+codigo},Date.now());
                     if (loja.catalogo_importado) delete loja.catalogo_importado[codigo];
                 }
                 const escrita = await banco('',{method:'PUT',headers:{'if-match':leitura.headers.get('etag')},body:JSON.stringify(loja)});
                 if (escrita.status===412) continue;
-                await json(escrita); return responder(200,{confirmado:true});
+                await json(escrita);
+                notificar(avisos);
+                return responder(200,{confirmado:true});
             }
             if (req.url === '/funcionarios') {
                 if (!gerente) return responder(403, { erro:'Acesso exclusivo da gerência.' });
@@ -243,6 +263,8 @@ const servidor = http.createServer(async (req, res) => {
                     !cobreSetor(produto) || (substituto && !cobreSetor(substituto)))
                     return responder(400, { erro:'O repositor precisa estar ativo e autorizado para o setor.' });
             }
+            const codigosAviso=['remanejar','restaurar'].includes(evento.tipo)?[codigo,evento.substituto]:[codigo];
+            const antesAviso=new Map(codigosAviso.map(c=>[c,tarefaParaAviso(loja.operacao,c)]));
             if (['remanejar','restaurar'].includes(evento.tipo)) {
                 movimentarEspaco(loja,codigo,evento,uid,Date.now(),autorizado);
             } else {
@@ -253,6 +275,7 @@ const servidor = http.createServer(async (req, res) => {
             const escrita = await banco('', { method:'PUT', headers:{'if-match': leitura.headers.get('etag')}, body:JSON.stringify(loja) });
             if (escrita.status === 412) continue;
             await json(escrita);
+            if (remoto) notificar(planejarAvisos(loja,antesAviso,codigosAviso,evento,Date.now()));
             return responder(200, { confirmado: true });
         }
         responder(409, { erro: 'Houve alterações simultâneas. Repita a solicitação.' });
