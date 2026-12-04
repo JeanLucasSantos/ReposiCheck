@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { aplicarEvento, atualizarExposicoes } from './estoque.mjs';
 import { movimentarEspaco, sugerirSubstitutos } from './remanejamento.mjs';
 import { banco, conta, hostValido, origemPermitida, remoto, tokenDoProjeto } from './transporte.mjs';
+const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true };
 async function json(resposta) {
     if (!resposta.ok) throw new Error('Serviço local recusou a solicitação.');
     return resposta.json();
@@ -23,7 +24,7 @@ const servidor = http.createServer(async (req, res) => {
     };
     try {
         if (req.method === 'GET' && req.url === '/health' && !req.headers.origin)
-            return responder(200, { pronto: true, edicaoProduto: true });
+            return responder(200, saude);
         if (!hostValido(req.headers.host))
             return responder(403, { erro: 'Destino inválido.' });
         const origem = req.headers.origin;
@@ -40,7 +41,7 @@ const servidor = http.createServer(async (req, res) => {
             return responder(403, { erro: 'Origem não autorizada.' });
         }
         if (req.method === 'GET' && req.url === '/health')
-            return responder(200, { pronto: true, edicaoProduto: true });
+            return responder(200, saude);
         if (req.method === 'GET' && req.url === '/ambiente.json')
             return responder(200, { api: '' });
         if (req.method === 'GET' && ['/', '/painel.js','/painel.css'].includes(req.url)) {
@@ -56,6 +57,23 @@ const servidor = http.createServer(async (req, res) => {
         if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json')
             return responder(405, { erro: 'Solicitação inválida.' });
         const dados = await corpo(req);
+        if (!remoto && ['/cadastro/auth','/cadastro/perfil'].includes(req.url)) {
+            if (req.url === '/cadastro/auth') {
+                const resultado = await conta(dados.recuperar === true ? 'signInWithPassword' : 'signUp',
+                    {email:dados.email,password:dados.password,returnSecureToken:true});
+                const sessao = await resultado.json();
+                return responder(resultado.status, resultado.ok ? {idToken:sessao.idToken,localId:sessao.localId}
+                    : {error:{message:sessao.error?.message}});
+            }
+            const tokenCadastro = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
+            if (!tokenCadastro) return responder(401,{erro:'Sessão de cadastro inválida.'});
+            const verificacao = await conta('lookup',{idToken:tokenCadastro});
+            const identidade = verificacao.ok ? (await verificacao.json()).users?.[0] : null;
+            if (!identidade || identidade.disabled) return responder(401,{erro:'Sessão de cadastro inválida.'});
+            const perfil = await banco('usuarios/'+identidade.localId,{method:'PUT',
+                body:JSON.stringify({nome:dados.nome,status:'pendente'})},tokenCadastro);
+            return responder(perfil.status,{confirmado:perfil.ok});
+        }
         if (req.url === '/login') {
             const login = await conta('signInWithPassword', {email:dados.email,password:dados.senha,returnSecureToken:true});
             if (!login.ok) return responder(401, { erro:'Confira o e-mail e a senha.' });
@@ -147,7 +165,8 @@ const servidor = http.createServer(async (req, res) => {
             }
             if (req.url === '/funcionarios') {
                 if (!gerente) return responder(403, { erro:'Acesso exclusivo da gerência.' });
-                return responder(200, Object.entries(loja.usuarios).map(([id,p]) => ({id,nome:p.nome,status:p.status,cargo:p.cargo})));
+                return responder(200, Object.entries(loja.usuarios).map(([id,p]) =>
+                    ({id,nome:p.nome,status:p.status,cargo:p.cargo,setores:p.setores,acessoGeral:p.acessoGeral})));
             }
             const autorizado = p => gerente || perfil.acessoGeral === true || perfil.setores?.[p.setor] === true;
             if (req.url === '/consulta') {
@@ -178,12 +197,24 @@ const servidor = http.createServer(async (req, res) => {
             }
             if (req.url !== '/evento') return responder(404, { erro: 'Rota desconhecida.' });
             const { codigo, evento } = dados;
+            if (!evento || typeof evento !== 'object') return responder(400, { erro:'Evento inválido.' });
             if (remoto && ['venda','entrada'].includes(evento?.tipo) && loja.configuracoes?.modoDemonstracao !== true)
                 return responder(403, { erro:'Simulador indisponível nesta base.' });
             const produto = loja.operacao?.[codigo];
             if (!/^\d{1,40}$/.test(codigo) || !produto || !autorizado(produto) ||
                 (!gerente && !['reposicao','conferencia','assumir','liberar','divergencia','configurar','remanejar','restaurar'].includes(evento.tipo)))
                 return responder(403, { erro: 'Operação sem permissão.' });
+            if (evento.tipo === 'designarTarefa') {
+                if (typeof evento.responsavelUid !== 'string' ||
+                    !Object.hasOwn(loja.usuarios, evento.responsavelUid) || evento.quantidade !== 0)
+                    return responder(400, { erro:'Selecione um repositor ativo.' });
+                const responsavel = loja.usuarios[evento.responsavelUid];
+                const cobreSetor = p => responsavel.acessoGeral === true || responsavel.setores?.[p.setor] === true;
+                const substituto = loja.operacao[produto.exposicoes?.[evento.exposicaoId]?.substituto];
+                if (responsavel.cargo !== 'repositor' || responsavel.status !== 'ativo' ||
+                    !cobreSetor(produto) || (substituto && !cobreSetor(substituto)))
+                    return responder(400, { erro:'O repositor precisa estar ativo e autorizado para o setor.' });
+            }
             if (['remanejar','restaurar'].includes(evento.tipo)) {
                 movimentarEspaco(loja,codigo,evento,uid,Date.now(),autorizado);
             } else {

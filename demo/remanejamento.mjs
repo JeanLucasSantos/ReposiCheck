@@ -12,6 +12,7 @@ export function movimentarEspaco(loja, codigo, evento, uid, agora, autorizado) {
         return;
     }
     const espaco = origem.exposicoes.original;
+    if (tarefaDeOutro(espaco, uid, agora)) throw new Error('Outro funcionário assumiu a tarefa.');
     const chave = 'temporaria_' + codigo;
     let quantidade;
     if (evento.tipo === 'remanejar') {
@@ -34,6 +35,8 @@ export function movimentarEspaco(loja, codigo, evento, uid, agora, autorizado) {
         if(espaco.tarefaAtiva && origem.tarefas?.[espaco.tarefaAtiva]?.tipo==='restauracao') {
             Object.assign(origem.tarefas[espaco.tarefaAtiva],{status:'concluida',encerradaEm:agora,responsavelUid:uid,resultado:'restauracao'});
             delete espaco.tarefaAtiva;
+            delete espaco.responsavelUid;
+            delete espaco.iniciadaEm;
         }
         const deposito = origem.estoqueTotal - Object.values(origem.exposicoes).reduce((s,e)=>s+e.quantidade,0);
         espaco.sugestao = Math.min(espaco.capacidade-espaco.quantidade,deposito);
@@ -42,7 +45,7 @@ export function movimentarEspaco(loja, codigo, evento, uid, agora, autorizado) {
     atualizarExposicoes(origem,agora,uid);
     atualizarExposicoes(substituto,agora,uid);
 }
-import { atualizarExposicoes } from './estoque.mjs';
+import { atualizarExposicoes, tarefaDeOutro } from './estoque.mjs';
 
 export function sugerirSubstitutos(codigo, produtos) {
     const original=produtos.find(p=>p.codigo===codigo);

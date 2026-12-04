@@ -24,8 +24,8 @@ export function origemPermitida(origemDaRequisicao) {
     return remoto && ['https://reposimais.web.app', 'https://reposimais.firebaseapp.com'].includes(origemDaRequisicao);
 }
 
-export async function banco(path, options = {}) {
-    const token = remoto ? await credencial.getAccessToken() : 'owner';
+export async function banco(path, options = {}, tokenUsuario) {
+    const token = tokenUsuario ?? (remoto ? await credencial.getAccessToken() : 'owner');
     if (!token) throw new Error('Credencial do serviço indisponível.');
     return fetch(instancia + '/' + path + '.json' + ns, {
         ...options, redirect: 'error', signal: AbortSignal.timeout(7000),
