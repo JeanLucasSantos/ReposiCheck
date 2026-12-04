@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { aplicarEvento, atualizarExposicoes } from './estoque.mjs';
 import { movimentarEspaco, sugerirSubstitutos } from './remanejamento.mjs';
-import { banco, conta, enviarAviso, hostValido, origemPermitida, remoto, tokenDoProjeto } from './transporte.mjs';
+import { banco, conta, enviarAviso, hostValido, origemPermitida, remoto, tokenDoProjeto, validarCredencialDeAvisos } from './transporte.mjs';
 import { registrarDispositivo, tarefaParaAviso, planejarAvisos, enviarLoteDeAvisos } from './avisos.mjs';
-const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true, edicaoNome:true, avisosTarefas:true };
+const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true, edicaoNome:true, avisosTarefas:true,
+    avisosVisiveis:true, credencialAvisos:remoto?'verificando':'local' };
 function notificar(avisos) {
     if (!remoto || !avisos.length) return;
     void enviarLoteDeAvisos(avisos,enviarAviso).then(falhas=>{
@@ -287,4 +288,5 @@ const porta = remoto ? Number(process.env.PORT ?? 8080) : 4173;
 const interfaceRede = remoto ? process.env.REPOSICHECK_BIND ?? '0.0.0.0' : '127.0.0.1';
 servidor.listen(porta, interfaceRede, () => {
     console.log(remoto ? 'Serviço remoto iniciado.' : 'ReposiCheck local em http://127.0.0.1:4173');
+    if (remoto) void validarCredencialDeAvisos().then(estado=>{saude.credencialAvisos=estado;});
 });

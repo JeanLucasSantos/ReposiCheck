@@ -50,7 +50,15 @@ export function planejarAvisos(loja, antes, codigos, evento, agora) {
             if (perfil.acessoGeral!==true && (perfil.setores?.[tarefa.setor]!==true ||
                 (tarefa.setorSubstituto && perfil.setores?.[tarefa.setorSubstituto]!==true))) continue;
             const identidade=hash(JSON.stringify([codigo,tarefa.id,evento.id,tipo,uid]));
-            avisos.push({message:{token,data:{uid,tipo,evento:identidade},android:{priority:'HIGH',ttl:'900s'}}});
+            avisos.push({message:{
+                token,
+                notification:{title:'ReposiCheck',body:'Você tem uma atualização nas suas tarefas.'},
+                data:{uid,tipo,evento:identidade},
+                android:{
+                    priority:'HIGH',ttl:'900s',restricted_package_name:'com.example.reposimais',
+                    notification:{tag:identidade,channel_id:'tarefas_loja',visibility:'PRIVATE',default_sound:true}
+                }
+            }});
         }
     }
     return avisos;

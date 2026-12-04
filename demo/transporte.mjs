@@ -19,22 +19,41 @@ const credencialAvisos = remoto ? new (await import('google-auth-library')).Goog
     scopes: ['https://www.googleapis.com/auth/firebase.messaging']
 }) : null;
 
+async function requisitarFCM(mensagem, token) {
+    return fetch('https://fcm.googleapis.com/v1/projects/reposimais/messages:send',{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(mensagem)
+    });
+}
+
+export async function validarCredencialDeAvisos() {
+    if (!remoto) return 'local';
+    try {
+        const token = await credencialAvisos.getAccessToken();
+        if (!token) return 'indisponivel';
+        const resposta=await requisitarFCM({
+            validate_only:true,
+            message:{topic:'reposicheck-validacao',notification:{title:'ReposiCheck',body:'Validação do serviço.'}}
+        },token);
+        await resposta.body?.cancel();
+        return resposta.ok?'aceita':resposta.status===403?'sem_permissao':'indisponivel';
+    } catch {
+        return 'indisponivel';
+    }
+}
+
 export async function enviarAviso(mensagem) {
     if (!remoto) return false;
     const token = await credencialAvisos.getAccessToken();
     if (!token) return false;
-    const requisitar = () => fetch('https://fcm.googleapis.com/v1/projects/reposimais/messages:send',{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
-        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(mensagem)
-    });
-    let resposta = await requisitar();
+    let resposta = await requisitarFCM(mensagem,token);
     if (resposta.status===500 || resposta.status===503) {
         await resposta.body?.cancel();
         await new Promise(resolve=>setTimeout(resolve,1200));
-        resposta=await requisitar();
+        resposta=await requisitarFCM(mensagem,token);
     }
     await resposta.body?.cancel();
-    // O corpo do erro pode conter identificadores de aparelhos. Não registrar seu conteúdo.
+    if (!resposta.ok) console.warn('FCM recusou aviso de tarefa. HTTP',resposta.status);
     return resposta.ok;
 }
 
