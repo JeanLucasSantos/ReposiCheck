@@ -23,7 +23,7 @@ const servidor = http.createServer(async (req, res) => {
     };
     try {
         if (req.method === 'GET' && req.url === '/health' && !req.headers.origin)
-            return responder(200, { pronto: true });
+            return responder(200, { pronto: true, edicaoProduto: true });
         if (!hostValido(req.headers.host))
             return responder(403, { erro: 'Destino inválido.' });
         const origem = req.headers.origin;
@@ -40,7 +40,7 @@ const servidor = http.createServer(async (req, res) => {
             return responder(403, { erro: 'Origem não autorizada.' });
         }
         if (req.method === 'GET' && req.url === '/health')
-            return responder(200, { pronto: true });
+            return responder(200, { pronto: true, edicaoProduto: true });
         if (req.method === 'GET' && req.url === '/ambiente.json')
             return responder(200, { api: '' });
         if (req.method === 'GET' && ['/', '/painel.js','/painel.css'].includes(req.url)) {
@@ -87,6 +87,32 @@ const servidor = http.createServer(async (req, res) => {
             if (req.url === '/setores') {
                 if (!gerente) return responder(403,{erro:'Somente o gerente administra setores.'});
                 return responder(200,loja.setores ?? {});
+            }
+            if (req.url === '/produto/editar') {
+                if (!gerente) return responder(403,{erro:'Somente o gerente administra o catálogo.'});
+                const {codigo,id}=dados;
+                if (typeof codigo!=='string'||!/^\d{1,40}$/.test(codigo)||
+                    typeof id!=='string'||!/^edicao-[a-f0-9-]{36}$/.test(id))
+                    return responder(400,{erro:'Edição inválida.'});
+                const produto=loja.operacao?.[codigo];
+                if(!produto)return responder(404,{erro:'Produto não encontrado.'});
+                const campos=['nome','categoria','subcategoria'];
+                if(campos.some(campo=>typeof dados[campo]!=='string'||dados[campo].trim().length>120)||!dados.nome.trim())
+                    return responder(400,{erro:'Informe o nome e use até 120 caracteres em cada campo.'});
+                const alteracoes=Object.fromEntries(campos.map(campo=>[campo,dados[campo].trim()]));
+                const assinatura=JSON.stringify([uid,codigo,alteracoes]);
+                loja.auditoriaAdministrativa??={};
+                const existente=loja.auditoriaAdministrativa[id];
+                if(existente)return existente.assinatura===assinatura?responder(200,{confirmado:true})
+                    :responder(409,{erro:'Esta edição já foi registrada com outros dados.'});
+                const antes=Object.fromEntries(campos.map(campo=>[campo,produto[campo]??null]));
+                Object.assign(produto,alteracoes);
+                loja.auditoriaAdministrativa[id]={tipo:'edicaoProduto',autorUid:uid,codigo,horario:Date.now(),
+                    antes,depois:alteracoes,assinatura};
+                const escrita=await banco('',{method:'PUT',headers:{'if-match':leitura.headers.get('etag')},body:JSON.stringify(loja)});
+                if(escrita.status===412)continue;
+                await json(escrita);
+                return responder(200,{confirmado:true});
             }
             if (req.url === '/setor' || req.url === '/produto') {
                 if (!gerente) return responder(403,{erro:'Somente o gerente administra o catálogo.'});
