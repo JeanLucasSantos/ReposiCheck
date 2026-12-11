@@ -5,8 +5,9 @@ import { aplicarEvento, atualizarExposicoes } from './estoque.mjs';
 import { movimentarEspaco, sugerirSubstitutos } from './remanejamento.mjs';
 import { banco, conta, enviarAviso, hostValido, origemPermitida, remoto, tokenDoProjeto, validarCredencialDeAvisos } from './transporte.mjs';
 import { registrarDispositivo, tarefaParaAviso, planejarAvisos, enviarLoteDeAvisos } from './avisos.mjs';
+import { prepararEdicaoExposicao, aplicarEdicaoExposicao } from './editar-exposicao.mjs';
 const saude = { pronto:true, edicaoProduto:true, designacaoTarefa:true, edicaoNome:true, avisosTarefas:true,
-    avisosVisiveis:true, credencialAvisos:remoto?'verificando':'local' };
+    edicaoExposicao:true, avisosVisiveis:true, credencialAvisos:remoto?'verificando':'local' };
 let consultaCredencial;
 let ultimaConsultaCredencial = 0;
 function atualizarSaudeDosAvisos() {
@@ -174,18 +175,28 @@ const servidor = http.createServer(async (req, res) => {
                 if(campos.some(campo=>typeof dados[campo]!=='string'||dados[campo].trim().length>120)||!dados.nome.trim())
                     return responder(400,{erro:'Informe o nome e use até 120 caracteres em cada campo.'});
                 const alteracoes=Object.fromEntries(campos.map(campo=>[campo,dados[campo].trim()]));
-                const assinatura=JSON.stringify([uid,codigo,alteracoes]);
+                const querEditarExposicao=Object.hasOwn(dados,'exposicao');
+                const assinatura=JSON.stringify(querEditarExposicao
+                    ? [uid,codigo,alteracoes,dados.exposicao] : [uid,codigo,alteracoes]);
                 loja.auditoriaAdministrativa??={};
                 const existente=loja.auditoriaAdministrativa[id];
                 if(existente)return existente.assinatura===assinatura?responder(200,{confirmado:true})
                     :responder(409,{erro:'Esta edição já foi registrada com outros dados.'});
-                const antes=Object.fromEntries(campos.map(campo=>[campo,produto[campo]??null]));
+                const agora=Date.now();
+                const edicao=querEditarExposicao
+                    ? prepararEdicaoExposicao(produto,dados.exposicao,loja.setores,agora) : null;
+                if (edicao?.erro) return responder(edicao.status,{erro:edicao.erro});
+                const antes=edicao?.antes??Object.fromEntries(campos.map(campo=>[campo,produto[campo]??null]));
+                const tarefaAnterior=edicao && remoto
+                    ? new Map([[codigo,tarefaParaAviso(loja.operacao,codigo)]]) : null;
                 Object.assign(produto,alteracoes);
-                loja.auditoriaAdministrativa[id]={tipo:'edicaoProduto',autorUid:uid,codigo,horario:Date.now(),
-                    antes,depois:alteracoes,assinatura};
+                if (edicao) aplicarEdicaoExposicao(produto,edicao.depois,agora,uid);
+                loja.auditoriaAdministrativa[id]={tipo:edicao?'edicaoExposicao':'edicaoProduto',autorUid:uid,codigo,horario:agora,
+                    antes,depois:{...alteracoes,...edicao?.depois},assinatura};
                 const escrita=await banco('',{method:'PUT',headers:{'if-match':leitura.headers.get('etag')},body:JSON.stringify(loja)});
                 if(escrita.status===412)continue;
                 await json(escrita);
+                if (tarefaAnterior) notificar(planejarAvisos(loja,tarefaAnterior,[codigo],{id},agora));
                 return responder(200,{confirmado:true});
             }
             if (req.url === '/setor' || req.url === '/produto') {
